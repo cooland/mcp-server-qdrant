@@ -39,7 +39,7 @@ async def make_connector(embedding_provider, *, remote: bool = True):
         field_indexes=INDEXES,
     )
     connector._is_local = not remote
-    await connector._client.create_collection(
+    await (await connector._client_pool.client()).create_collection(
         collection_name,
         vectors_config={
             embedding_provider.get_vector_name(): models.VectorParams(
@@ -63,7 +63,7 @@ def forbidden() -> UnexpectedResponse:
 async def test_store_creates_missing_indexes(embedding_provider):
     connector = await make_connector(embedding_provider)
     with patch.object(
-        connector._client, "create_payload_index", new=AsyncMock()
+        (await connector._client_pool.client()), "create_payload_index", new=AsyncMock()
     ) as create_index:
         await connector.store(Entry(content="hello"))
 
@@ -75,7 +75,7 @@ async def test_search_creates_missing_indexes(embedding_provider):
     """In read-only mode, search is the only call that reaches the collection."""
     connector = await make_connector(embedding_provider)
     with patch.object(
-        connector._client, "create_payload_index", new=AsyncMock()
+        (await connector._client_pool.client()), "create_payload_index", new=AsyncMock()
     ) as create_index:
         await connector.search("hello")
 
@@ -85,7 +85,9 @@ async def test_search_creates_missing_indexes(embedding_provider):
 
 async def test_existing_indexes_are_not_created_again(embedding_provider):
     connector = await make_connector(embedding_provider)
-    info = await connector._client.get_collection(connector._default_collection_name)
+    info = await (await connector._client_pool.client()).get_collection(
+        connector._default_collection_name
+    )
     info.payload_schema = {
         "metadata.lang": models.PayloadIndexInfo(
             data_type=models.PayloadSchemaType.KEYWORD, points=0
@@ -94,7 +96,9 @@ async def test_existing_indexes_are_not_created_again(embedding_provider):
     with (
         patch.object(connector, "_get_collection", new=AsyncMock(return_value=info)),
         patch.object(
-            connector._client, "create_payload_index", new=AsyncMock()
+            (await connector._client_pool.client()),
+            "create_payload_index",
+            new=AsyncMock(),
         ) as create_index,
     ):
         await connector.search("hello")
@@ -107,7 +111,7 @@ async def test_local_mode_does_not_create_indexes(embedding_provider):
     """Local mode never reports indexes, so creating them would warn on every call."""
     connector = await make_connector(embedding_provider, remote=False)
     with patch.object(
-        connector._client, "create_payload_index", new=AsyncMock()
+        (await connector._client_pool.client()), "create_payload_index", new=AsyncMock()
     ) as create_index:
         await connector.store(Entry(content="hello"))
         await connector.search("hello")
@@ -117,7 +121,7 @@ async def test_local_mode_does_not_create_indexes(embedding_provider):
 
 async def test_key_without_write_access_logs_a_warning(embedding_provider, caplog):
     connector = await make_connector(embedding_provider)
-    await connector._client.upsert(
+    await (await connector._client_pool.client()).upsert(
         connector._default_collection_name,
         points=[
             models.PointStruct(
@@ -133,7 +137,7 @@ async def test_key_without_write_access_logs_a_warning(embedding_provider, caplo
     )
     with (
         patch.object(
-            connector._client,
+            (await connector._client_pool.client()),
             "create_payload_index",
             new=AsyncMock(side_effect=forbidden()),
         ) as create_index,
@@ -158,7 +162,9 @@ async def test_other_index_errors_are_raised(embedding_provider):
     )
     with (
         patch.object(
-            connector._client, "create_payload_index", new=AsyncMock(side_effect=error)
+            (await connector._client_pool.client()),
+            "create_payload_index",
+            new=AsyncMock(side_effect=error),
         ),
         pytest.raises(UnexpectedResponse),
     ):

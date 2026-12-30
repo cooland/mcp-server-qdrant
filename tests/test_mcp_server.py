@@ -8,6 +8,7 @@ through a real MCP client.
 import uuid
 import warnings
 from importlib.metadata import version
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,7 +17,9 @@ from fastmcp.exceptions import ToolError
 from qdrant_client import models
 from qdrant_client.http.exceptions import ResponseHandlingException
 
+from mcp_server_qdrant import mcp_server as mcp_server_module
 from mcp_server_qdrant.mcp_server import QdrantMCPServer
+from mcp_server_qdrant.qdrant import SearchResults
 from mcp_server_qdrant.settings import (
     EmbeddingProviderSettings,
     FilterableField,
@@ -229,7 +232,7 @@ async def test_incompatible_collection_gives_clear_error(
     embedding_provider_settings, vectors_config, found
 ):
     server = make_server(embedding_provider_settings, COLLECTION_NAME="foreign")
-    await server.qdrant_connector._client.create_collection(
+    await (await server.qdrant_connector._client_pool.client()).create_collection(
         "foreign", vectors_config=vectors_config
     )
     async with Client(server) as client:
@@ -254,7 +257,7 @@ async def test_points_without_document_are_skipped_with_note(
 
         # A point written by another tool: compatible vector, but no "document".
         vector = await server.embedding_provider.embed_documents(["asyncio tricks"])
-        await server.qdrant_connector._client.upsert(
+        await (await server.qdrant_connector._client_pool.client()).upsert(
             "mixed",
             points=[
                 models.PointStruct(
@@ -272,12 +275,12 @@ async def test_points_without_document_are_skipped_with_note(
 async def test_only_points_without_document_returns_note(embedding_provider_settings):
     server = make_server(embedding_provider_settings, COLLECTION_NAME="foreign_only")
     connector = server.qdrant_connector
-    await connector._client.create_collection(
+    await (await connector._client_pool.client()).create_collection(
         "foreign_only",
         vectors_config={VECTOR_NAME: models.VectorParams(size=384, distance=COSINE)},
     )
     vectors = await server.embedding_provider.embed_documents(["one", "two"])
-    await connector._client.upsert(
+    await (await connector._client_pool.client()).upsert(
         "foreign_only",
         points=[
             models.PointStruct(id=i, vector={VECTOR_NAME: v}, payload={"text": "x"})
@@ -324,6 +327,98 @@ async def test_tools_do_not_use_deprecated_mcp_logging(embedding_provider_settin
         w for w in caught if "logging capability is deprecated" in str(w.message)
     ]
     assert not deprecated
+
+
+def test_api_key_is_read_from_http_header(monkeypatch):
+    monkeypatch.setattr(
+        mcp_server_module,
+        "get_http_headers",
+        lambda: {"x-qdrant-api-key": "secret-key"},
+    )
+    assert mcp_server_module._api_key_from_headers() == "secret-key"
+
+
+def test_api_key_header_falls_back_to_qdrant_name(monkeypatch):
+    monkeypatch.setattr(
+        mcp_server_module,
+        "get_http_headers",
+        lambda: {"api-key": "secret-key"},
+    )
+    assert mcp_server_module._api_key_from_headers() == "secret-key"
+
+
+def test_no_api_key_header_returns_none(monkeypatch):
+    monkeypatch.setattr(mcp_server_module, "get_http_headers", dict)
+    assert mcp_server_module._api_key_from_headers() is None
+
+
+def test_custom_api_key_header_name(monkeypatch):
+    monkeypatch.setattr(
+        mcp_server_module,
+        "get_http_headers",
+        lambda: {"x-custom-key": "secret-key"},
+    )
+    assert mcp_server_module._api_key_from_headers("X-Custom-Key") == "secret-key"
+
+
+async def test_tool_uses_configured_api_key_header(
+    embedding_provider_settings, monkeypatch
+):
+    server = make_server(
+        embedding_provider_settings,
+        COLLECTION_NAME="headers",
+        QDRANT_API_KEY_HEADER="X-Custom-Key",
+    )
+    mock = AsyncMock(return_value=SearchResults())
+    monkeypatch.setattr(server.qdrant_connector, "search", mock)
+    monkeypatch.setattr(
+        mcp_server_module,
+        "get_http_headers",
+        lambda: {"x-custom-key": "custom-key"},
+    )
+
+    async with Client(server) as client:
+        await client.call_tool("qdrant-find", {"query": "hello"})
+
+    assert mock.await_args.kwargs["api_key"] == "custom-key"
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "method", "result"),
+    [
+        ("qdrant-find", {"query": "hello"}, "search", SearchResults()),
+        ("qdrant-store", {"information": "hello"}, "store", None),
+    ],
+)
+async def test_tool_passes_api_key_from_http_header(
+    embedding_provider_settings, monkeypatch, tool, arguments, method, result
+):
+    server = make_server(embedding_provider_settings, COLLECTION_NAME="headers")
+    mock = AsyncMock(return_value=result)
+    monkeypatch.setattr(server.qdrant_connector, method, mock)
+    monkeypatch.setattr(
+        mcp_server_module,
+        "get_http_headers",
+        lambda: {"x-qdrant-api-key": "header-key"},
+    )
+
+    async with Client(server) as client:
+        await client.call_tool(tool, arguments)
+
+    assert mock.await_args.kwargs["api_key"] == "header-key"
+
+
+async def test_tool_without_api_key_header_uses_configured_key(
+    embedding_provider_settings, monkeypatch
+):
+    server = make_server(embedding_provider_settings, COLLECTION_NAME="headers")
+    mock = AsyncMock(return_value=SearchResults())
+    monkeypatch.setattr(server.qdrant_connector, "search", mock)
+
+    async with Client(server) as client:
+        await client.call_tool("qdrant-find", {"query": "hello"})
+
+    assert mock.await_args.kwargs["api_key"] is None
 
 
 async def timed_out(*args, **kwargs):

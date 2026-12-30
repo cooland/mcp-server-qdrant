@@ -36,11 +36,10 @@ async def test_ensure_collection_exists_survives_toctou_race(embedding_provider)
         embedding_provider=embedding_provider,
     )
 
-    with patch.object(
-        connector._client, "collection_exists", new=AsyncMock(return_value=False)
-    ):
+    client = await connector._client_pool.client()
+    with patch.object(client, "collection_exists", new=AsyncMock(return_value=False)):
         await asyncio.gather(
-            connector._ensure_collection_exists(collection_name),
-            connector._ensure_collection_exists(collection_name),
-            connector._ensure_collection_exists(collection_name),
+            connector._ensure_collection_exists(collection_name, client),
+            connector._ensure_collection_exists(collection_name, client),
+            connector._ensure_collection_exists(collection_name, client),
         )

@@ -101,6 +101,18 @@ class QdrantSettings(BaseSettings):
 
     location: str | None = Field(default=None, validation_alias="QDRANT_URL")
     api_key: str | None = Field(default=None, validation_alias="QDRANT_API_KEY")
+    ssl_verify: bool = Field(
+        default=True,
+        validation_alias="QDRANT_SSL_VERIFY",
+        description="Verify SSL certificates when connecting to Qdrant over HTTPS. "
+        "Set to false to accept a self-signed certificate.",
+    )
+    api_key_header: str = Field(
+        default="x-qdrant-api-key",
+        validation_alias="QDRANT_API_KEY_HEADER",
+        description="HTTP header that carries a per-request Qdrant API key for the "
+        "sse and streamable-http transports.",
+    )
     collection_name: str | None = Field(
         default=None, validation_alias="COLLECTION_NAME"
     )
@@ -112,6 +124,36 @@ class QdrantSettings(BaseSettings):
 
     allow_arbitrary_filter: bool = Field(
         default=False, validation_alias="QDRANT_ALLOW_ARBITRARY_FILTER"
+    )
+
+    pool_max_size: int = Field(
+        default=1,
+        ge=1,
+        validation_alias="QDRANT_POOL_MAX_SIZE",
+        description="Maximum number of cached AsyncQdrantClient instances in the connection pool.",
+    )
+
+    pool_ttl: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias="QDRANT_POOL_TTL",
+        description="Time-to-live in seconds for idle Qdrant connections in the pool. None disables expiration.",
+    )
+
+    pool_acquire_timeout: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias="QDRANT_POOL_ACQUIRE_TIMEOUT",
+        description="Maximum time in seconds to wait for a free pooled client "
+        "when the pool is full. None waits indefinitely.",
+    )
+
+    pool_key_concurrency: int = Field(
+        default=2,
+        ge=1,
+        validation_alias="QDRANT_POOL_KEY_CONCURRENCY",
+        description="Maximum number of parallel requests for one Qdrant API key. "
+        "Extra requests fail with QdrantBusyError.",
     )
 
     def filterable_fields_dict(self) -> dict[str, FilterableField]:

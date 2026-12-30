@@ -85,7 +85,17 @@ def wrap_filters(
             )
             optional_new_params.append(parameter)
 
-    new_params.extend(required_new_params)
+    # Required filter parameters have no default, so they must precede the
+    # first parameter that has one.
+    insert_at = next(
+        (
+            index
+            for index, param in enumerate(new_params)
+            if param.default is not inspect.Parameter.empty
+        ),
+        len(new_params),
+    )
+    new_params[insert_at:insert_at] = required_new_params
     new_params.extend(optional_new_params)
 
     # Set the new __signature__ for introspection

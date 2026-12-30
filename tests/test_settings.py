@@ -50,6 +50,47 @@ class TestQdrantSettings:
         assert settings.search_limit == 15
         assert settings.read_only is True
 
+    def test_ssl_verify_default(self):
+        """Test that SSL certificates are verified by default."""
+        settings = QdrantSettings()
+        assert settings.ssl_verify is True
+
+    def test_ssl_verify_config(self, monkeypatch):
+        """Test disabling SSL certificate verification for a self-signed certificate."""
+        monkeypatch.setenv("QDRANT_SSL_VERIFY", "false")
+
+        settings = QdrantSettings()
+        assert settings.ssl_verify is False
+
+    def test_pool_config(self, monkeypatch):
+        """Test loading connection pool configuration from environment variables."""
+        monkeypatch.setenv("QDRANT_POOL_MAX_SIZE", "3")
+        monkeypatch.setenv("QDRANT_POOL_TTL", "30")
+        monkeypatch.setenv("QDRANT_POOL_ACQUIRE_TIMEOUT", "0.5")
+        monkeypatch.setenv("QDRANT_POOL_KEY_CONCURRENCY", "4")
+
+        settings = QdrantSettings()
+        assert settings.pool_max_size == 3
+        assert settings.pool_ttl == 30.0
+        assert settings.pool_acquire_timeout == 0.5
+        assert settings.pool_key_concurrency == 4
+
+    def test_pool_defaults(self):
+        """Test that the pool keeps a single connection unless configured."""
+        settings = QdrantSettings()
+        assert settings.pool_max_size == 1
+        assert settings.pool_ttl is None
+        assert settings.pool_acquire_timeout is None
+        assert settings.pool_key_concurrency == 2
+
+    def test_api_key_header_config(self, monkeypatch):
+        """Test overriding the HTTP header that carries the Qdrant API key."""
+        assert QdrantSettings().api_key_header == "x-qdrant-api-key"
+
+        monkeypatch.setenv("QDRANT_API_KEY_HEADER", "X-Custom-Key")
+        settings = QdrantSettings()
+        assert settings.api_key_header == "X-Custom-Key"
+
     def test_local_path_config(self, monkeypatch):
         """Test loading local path configuration from environment variables."""
         monkeypatch.setenv("QDRANT_LOCAL_PATH", "/path/to/local/qdrant")

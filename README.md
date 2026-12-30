@@ -34,6 +34,46 @@ It acts as a semantic memory layer on top of the Qdrant database.
                                    If there is a default collection name, this field is not enabled.
    - Returns: Information stored in the Qdrant database as separate messages
 
+#### Per-request Qdrant API key
+
+With the `sse` and `streamable-http` transports, a client can pass its own Qdrant API key in the
+`X-Qdrant-Api-Key` HTTP header (`api-key` is accepted as well). The header name can be changed with
+`QDRANT_API_KEY_HEADER`. The server keeps a separate pooled Qdrant client for each key, and the key
+never appears in the tool arguments seen by the model. Without the header, the configured
+`QDRANT_API_KEY` is used. The `stdio` transport has no HTTP headers, so it always uses
+`QDRANT_API_KEY`.
+
+For example, to pass the key from [opencode](https://opencode.ai/docs/mcp-servers/), add this to
+`opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "qdrant": {
+        "type": "remote",
+        "url": "http://localhost:8000/mcp",
+        "oauth": false,
+        "headers": {
+          "X-Qdrant-Api-Key": "{env:QDRANT_API_KEY}"
+        }
+      }
+    }
+  }
+}
+```
+
+The same server can be added from the command line:
+
+```sh
+opencode mcp add qdrant --url http://localhost:8000/mcp \
+  --header 'X-Qdrant-Api-Key={env:QDRANT_API_KEY}'
+```
+
+Set `"oauth": false` because opencode enables OAuth for remote servers by default, and keep the
+key in an environment variable rather than in the configuration file.
+
 ## Environment Variables
 
 Configuration is done via environment variables. The only command-line argument is `--transport`, used to select the [transport protocol](#transport-protocols).
@@ -50,6 +90,8 @@ Configuration is done via environment variables. The only command-line argument 
 |--------------------------|---------------------------------------------------------------------|-------------------------------------------------------------------|
 | `QDRANT_URL`             | URL of the Qdrant server                                            | None                                                              |
 | `QDRANT_API_KEY`         | API key for the Qdrant server                                       | None                                                              |
+| `QDRANT_SSL_VERIFY`      | Verify SSL certificates; set to `false` to accept a self-signed one | `true`                                                            |
+| `QDRANT_API_KEY_HEADER`  | HTTP header that carries a per-request Qdrant API key               | `x-qdrant-api-key`                                                |
 | `COLLECTION_NAME`        | Name of the default collection to use.                              | None                                                              |
 | `QDRANT_LOCAL_PATH`      | Path to the local Qdrant database (alternative to `QDRANT_URL`)     | None                                                              |
 | `EMBEDDING_PROVIDER`     | Embedding provider to use (currently only "fastembed" is supported) | `fastembed`                                                       |
@@ -58,6 +100,18 @@ Configuration is done via environment variables. The only command-line argument 
 | `TOOL_FIND_DESCRIPTION`  | Custom description for the find tool                                | See default in [`settings.py`](src/mcp_server_qdrant/settings.py) |
 | `QDRANT_SEARCH_LIMIT`    | Maximum number of results to return from search                     | `10`                                                              |
 | `QDRANT_READ_ONLY`       | Enable read-only mode (disables `qdrant-store` tool)                | `false`                                                           |
+| `QDRANT_POOL_MAX_SIZE`   | Maximum number of cached Qdrant clients, one per API key            | `1`                                                               |
+| `QDRANT_POOL_TTL`        | Client TTL in seconds; expired client closes even mid-request, and the request fails with an error | None                                                              |
+| `QDRANT_POOL_ACQUIRE_TIMEOUT` | Seconds to wait for a free client when the pool is full; `None` waits forever | None                                                              |
+| `QDRANT_POOL_KEY_CONCURRENCY` | Maximum number of parallel requests for one API key; an extra request fails at once with an error | `2`                                                               |
+
+> [!NOTE]
+> The server keeps a separate Qdrant client for every API key: the one from the `X-Qdrant-Api-Key`
+> request header (SSE and streamable HTTP transports only) and the configured `QDRANT_API_KEY` for
+> requests without it. With the default `QDRANT_POOL_MAX_SIZE=1` these clients evict each other, so
+> raise `QDRANT_POOL_MAX_SIZE` when more than one API key is used at the same time.
+> `QDRANT_POOL_TTL` does not apply in local mode (`QDRANT_LOCAL_PATH` or `:memory:`), and
+> `QDRANT_API_KEY` as well as per-request keys are ignored there.
 
 ### FastMCP Environment Variables
 
@@ -512,6 +566,25 @@ port can call `qdrant-find` and `qdrant-store`, with the access of the server's 
   reverse proxy that requires authentication.
 
 The `stdio` transport isn't reachable over the network: only the client that started the server can talk to it.
+
+### Per-request API keys travel in the request header
+
+With the `sse` and `streamable-http` transports, a Qdrant API key sent in the `X-Qdrant-Api-Key` header
+(or `api-key`) reaches the server in clear text unless the connection uses HTTPS. Terminate TLS in a
+reverse proxy in front of the server when clients connect over a network, and keep the server
+listening on `127.0.0.1` otherwise.
+
+The server does not log the key. A key serves up to `QDRANT_POOL_KEY_CONCURRENCY` parallel requests
+(2 by default) and an extra request fails at once with an error; requests for different keys run in
+parallel, so a pooled client is never evicted while it is in use. On shutdown, requests that are
+still running or waiting for a client fail with an error as well.
+
+### SSL certificate verification
+
+`QDRANT_SSL_VERIFY=true` (the default) checks the certificate of the Qdrant server. Setting it to
+`false` accepts a self-signed certificate, but also accepts any certificate an attacker presents, so
+use it only on a trusted network. In that mode the server also skips the client library's server
+version check, because that check cannot be told to skip verification.
 
 ### Give the server a Qdrant API key with only the access it needs
 

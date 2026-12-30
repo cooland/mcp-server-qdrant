@@ -1,4 +1,7 @@
+import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from typing import Annotated, Any, Optional
@@ -6,6 +9,7 @@ from xml.sax.saxutils import escape
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_http_headers
 from fastmcp.utilities.logging import get_logger
 from pydantic import BeforeValidator, Field
 from pydantic_core import from_json
@@ -77,6 +81,27 @@ def _metadata_from_json_string(value: Any) -> Any:
     return decoded if isinstance(decoded, dict) else value
 
 
+# The default HTTP header that carries a per-request Qdrant API key. A client
+# sends it with the requests of the SSE or streamable HTTP transport, so the key
+# never appears in the tool arguments visible to the model. `api-key` is
+# accepted as well, since Qdrant itself uses that name.
+DEFAULT_API_KEY_HEADER = "x-qdrant-api-key"
+
+
+def _api_key_from_headers(header_name: str = DEFAULT_API_KEY_HEADER) -> str | None:
+    """Return the Qdrant API key from the current HTTP request, if any.
+
+    Returns None for stdio transport and for requests without the header, so
+    the connector falls back to the configured QDRANT_API_KEY.
+    """
+    headers = get_http_headers()
+    for name in (header_name.lower(), "api-key"):
+        value = headers.get(name)
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
 # FastMCP is an alternative interface for declaring the capabilities
 # of the server. Its API is based on FastAPI.
 class QdrantMCPServer(FastMCP):
@@ -128,10 +153,28 @@ class QdrantMCPServer(FastMCP):
             self.embedding_provider,
             qdrant_settings.local_path,
             make_indexes(qdrant_settings.filterable_fields_dict()),
+            pool_max_size=qdrant_settings.pool_max_size,
+            pool_ttl=qdrant_settings.pool_ttl,
+            pool_acquire_timeout=qdrant_settings.pool_acquire_timeout,
+            pool_key_concurrency=qdrant_settings.pool_key_concurrency,
+            ssl_verify=qdrant_settings.ssl_verify,
         )
+
+        @asynccontextmanager
+        async def _lifespan(server: FastMCP) -> AsyncIterator[None]:
+            cleanup_task = self.qdrant_connector.start_cleanup()
+            try:
+                yield
+            finally:
+                if cleanup_task is not None:
+                    cleanup_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await cleanup_task
+                await self.qdrant_connector.close()
 
         # Without this, FastMCP reports its own version as the server version.
         settings.setdefault("version", _server_version())
+        settings.setdefault("lifespan", _lifespan)
         super().__init__(name=name, instructions=instructions, **settings)
 
         self.setup_tools()
@@ -195,7 +238,9 @@ class QdrantMCPServer(FastMCP):
 
             try:
                 await self.qdrant_connector.store(
-                    entry, collection_name=collection_name
+                    entry,
+                    collection_name=collection_name,
+                    api_key=_api_key_from_headers(self.qdrant_settings.api_key_header),
                 )
             except Exception as error:
                 message = self.qdrant_connector.connection_error_message(error)
@@ -240,6 +285,7 @@ class QdrantMCPServer(FastMCP):
                     collection_name=collection_name,
                     limit=self.qdrant_settings.search_limit,
                     query_filter=query_filter,
+                    api_key=_api_key_from_headers(self.qdrant_settings.api_key_header),
                 )
             except Exception as error:
                 message = self.qdrant_connector.connection_error_message(error)
